@@ -1,0 +1,425 @@
+// =====================================================================
+// NMAP-Pretty Style
+// Created by Dmv
+//
+// Usage:
+//   nmap <ip|domain|lan>
+//   nmap -h | help
+//
+// Output:
+//   - Network Information (aligned)
+//   - Firewall Rules (if any)
+//   - Devices + Ports (tree-style like `tree`, colored, clean)
+// =====================================================================
+
+
+// -------------------- COLORS --------------------
+C_END   = "</color>"
+C_H1    = "<color=#00BFFF>"   // cyan
+C_H2    = "<color=#7CFF7C>"   // soft green
+C_ERR   = "<color=#FF4D4D>"   // red
+C_WARN  = "<color=#FFD24D>"   // yellow
+C_DIM   = "<color=#A0A0A0>"   // gray
+C_OPEN  = "<color=#00FF66>"   // open
+C_CLS   = "<color=#FF4444>"   // closed
+C_INT   = "<color=#FFB000>"   // internal
+C_IP    = "<color=#FFFFFF>"   // white
+C_INFO  = "<color=#B8C7FF>"   // light blue
+
+
+// -------------------- helpers --------------------
+nl = char(10)
+
+str = function(x)
+    if x == null then
+        return ""
+    end if
+    return "" + x
+end function
+
+safe = function(x, fallback = "")
+    if typeof(x) == "string" and x.len > 0 then
+        return x
+    end if
+    return fallback
+end function
+
+section = function(title)
+    return nl + C_H1 + "== " + title + " ==" + C_END + nl
+end function
+
+two_col = function(left, right, pos = 500)
+    return "[" + left + "]<pos=" + pos + ">[" + right + "]"
+end function
+
+repeat_spaces = function(n)
+    s = ""
+    i = 0
+    while i < n
+        s = s + " "
+        i = i + 1
+    end while
+    return s
+end function
+
+pad_left = function(txt, width)
+    t = str(txt)
+    if t.len >= width then
+        return t
+    end if
+    return repeat_spaces(width - t.len) + t
+end function
+
+pad_right = function(txt, width)
+    t = str(txt)
+    if t.len >= width then
+        return t
+    end if
+    return t + repeat_spaces(width - t.len)
+end function
+
+pad_port = function(n)
+    return pad_left(n, 5)
+end function
+
+status_color = function(st)
+    if st == "open" then
+        return C_OPEN
+    end if
+    if st == "closed" then
+        return C_CLS
+    end if
+    if st == "internal" then
+        return C_INT
+    end if
+    return C_DIM
+end function
+
+
+// -------------------- PORT LINE FORMATTER (TREE STYLE) --------------------
+fmt_port_line = function(portNum, status, serviceText)
+    stc = status_color(status)
+
+    // "Port  00080  [internal]  http 1.0.0"
+    prefix = C_DIM + "<voffset=-0.5em><pos=0>|<voffset=-1.5em><space=0.5em><pos=0>|<voffset=-2em><pos=5>——" + C_END
+
+    pnum = C_IP + pad_port(portNum) + C_END
+
+    st_pad = pad_right(status, 8)
+    st_txt = "[" + stc + st_pad + C_END + "]"
+
+    svc = C_INFO + str(serviceText) + C_END
+
+    return prefix + "Port " + pnum + "  " + st_txt + "  " + svc
+end function
+
+
+// -------------------- usage --------------------
+print_usage = function()
+    print(C_H1 + "Usage:" + C_END + " nmap <ip|domain|lan>")
+    print("Example: nmap 8.8.8.8")
+    print("Example: nmap www.example.com")
+    print("Example: nmap lan")
+end function
+
+
+// -------------------- scan logic --------------------
+scan_target = function(input_target)
+    resolved_ip = ""
+    display_target = ""
+
+    if input_target.lower == "lan" then
+        resolved_ip = get_shell.host_computer.local_ip
+        display_target = "lan"
+    else
+        if is_valid_ip(input_target) then
+            resolved_ip = input_target
+            display_target = input_target
+        else
+            looked = nslookup(input_target)
+            if is_valid_ip(looked) then
+                resolved_ip = looked
+                display_target = input_target
+            else
+                return "nmap: invalid ip or domain"
+            end if
+        end if
+    end if
+
+    if resolved_ip == "127.0.0.1" then
+        resolved_ip = get_shell.host_computer.local_ip
+    end if
+
+    if not get_shell.host_computer.is_network_active then
+        return "nmap: No internet access."
+    end if
+
+    isLan = is_lan_ip(resolved_ip)
+
+    router = null
+    if isLan then
+        router = get_router
+    else
+        router = get_router(resolved_ip)
+    end if
+
+    if router == null then
+        return "nmap: ip address not found"
+    end if
+
+    deviceList = []
+
+    getType = function(ip)
+        if get_switch(ip) then
+            return "switch"
+        end if
+        if get_router(ip) then
+            return "router"
+        end if
+        return "device"
+    end function
+
+    getDevices = function(r)
+        if r == null then
+            return
+        end if
+
+        root = r.local_ip
+        if deviceList.indexOf(root) == null then
+            deviceList.push(root)
+        end if
+
+        devs = r.devices_lan_ip
+        if typeof(devs) != "list" then
+            return
+        end if
+
+        for d in devs
+            if d == root then
+                continue
+            end if
+            if deviceList.indexOf(d) != null then
+                continue
+            end if
+
+            t = getType(d)
+            deviceList.push(d)
+
+            if t == "router" then
+                getDevices(get_router(d))
+            else if t == "switch" then
+                getDevices(get_switch(d))
+            end if
+        end for
+    end function
+
+    getDevices(router)
+
+    usedPorts = router.used_ports
+    if typeof(usedPorts) == "list" then
+        for p in usedPorts
+            ip = p.get_lan_ip
+            if ip != null and ip != "" then
+                if deviceList.indexOf(ip) == null then
+                    deviceList.push(ip)
+                end if
+            end if
+        end for
+    end if
+
+    results = {}
+    results.info = {}
+
+    w = whois(router.public_ip)
+    if typeof(w) != "string" then
+        w = ""
+    end if
+    lines = w.split(char(10))
+
+    getWho = function(idx)
+        if lines.len <= idx then
+            return ""
+        end if
+        parts = lines[idx].split(":")
+        if parts.len < 2 then
+            return ""
+        end if
+        return parts[1].trim
+    end function
+
+    results.info.domain = getWho(0)
+    results.info.admin  = getWho(1)
+    results.info.email  = getWho(2)
+    results.info.phone  = getWho(3)
+    results.info.public = router.public_ip
+    results.info.kernel = router.kernel_version
+    results.info.bssid  = router.bssid_name
+    results.info.essid  = router.essid_name
+    results.info.router_local = router.local_ip
+    results.firewall = router.firewall_rules
+
+    devices = []
+
+    for dev in deviceList
+        deviceInfo = { "address": dev, "ports": [], "sortKey": 0 }
+
+        devicePorts = router.device_ports(dev)
+        if devicePorts == null or typeof(devicePorts) == "string" then
+            devicePorts = []
+        end if
+
+        // include forwarded ports not in device_ports
+        if typeof(usedPorts) == "list" then
+            for p in usedPorts
+                if p.get_lan_ip == dev then
+                    addPort = 1
+                    for dp in devicePorts
+                        if dp.port_number == p.port_number then
+                            addPort = 0
+                        end if
+                    end for
+                    if addPort then
+                        devicePorts.push(p)
+                    end if
+                end if
+            end for
+        end if
+
+        for port in devicePorts
+            portInfo = {
+                "number": port.port_number,
+                "address": port.get_lan_ip,
+                "service": router.port_info(port),
+                "status": "internal"
+            }
+
+            if port.is_closed then
+                portInfo.status = "closed"
+                deviceInfo.sortKey = deviceInfo.sortKey + 1
+            else if isLan then
+                portInfo.status = "open"
+                deviceInfo.sortKey = deviceInfo.sortKey + 100
+            else
+                deviceInfo.sortKey = deviceInfo.sortKey + 10
+            end if
+
+            // mark WAN-open ports as open
+            for up in usedPorts
+                if up.port_number == port.port_number and not up.is_closed then
+                    portInfo.status = "open"
+                end if
+            end for
+
+            deviceInfo.ports.push(portInfo)
+        end for
+
+        // add router kernel line (port 0)
+        if dev == router.local_ip then
+            deviceInfo.ports.push({
+                "number": 0,
+                "status": "open",
+                "service": "kernel " + router.kernel_version,
+                "address": dev
+            })
+            deviceInfo.sortKey = deviceInfo.sortKey + 1000
+        end if
+
+        deviceInfo.ports.sort("number")
+        devices.push(deviceInfo)
+    end for
+
+    devices.sort("sortKey").reverse
+
+    results.devices = devices
+    results.ip = resolved_ip
+    results.display = display_target
+    results.showBoth = (display_target != resolved_ip and display_target.lower != "lan")
+
+    return results
+end function
+
+
+// -------------------- render --------------------
+render_output = function(data)
+    out = ""
+
+    out = out + nl + C_DIM + "Starting nmap at " + C_END + str(current_date) + nl
+
+    // Domain (IP) else just (IP)
+    if data.showBoth then
+        out = out + C_DIM + "Target: " + C_END + C_IP + data.display + C_END +
+              C_DIM + " (" + C_END + C_IP + data.ip + C_END + C_DIM + ")" + C_END + nl
+    else
+        out = out + C_DIM + "Target: " + C_END + C_IP + data.ip + C_END + nl
+    end if
+
+    out = out + section("Network Information")
+
+    out = out + two_col(
+        C_INFO + "public ip: " + C_END + C_IP + safe(data.info.public, "n/a") + C_END,
+        C_INFO + "kernel: " + C_END + C_IP + safe(data.info.kernel, "n/a") + C_END
+    ) + nl
+
+    out = out + two_col(
+        C_INFO + "domain: " + C_END + C_IP + safe(data.info.domain, "n/a") + C_END,
+        C_INFO + "admin: " + C_END + C_IP + safe(data.info.admin, "n/a") + C_END
+    ) + nl
+
+    out = out + two_col(
+        C_INFO + "email: " + C_END + C_IP + safe(data.info.email, "n/a") + C_END,
+        C_INFO + "phone: " + C_END + C_IP + safe(data.info.phone, "n/a") + C_END
+    ) + nl
+
+    out = out + two_col(
+        C_INFO + "essid: " + C_END + C_IP + safe(data.info.essid, "n/a") + C_END,
+        C_INFO + "bssid: " + C_END + C_IP + safe(data.info.bssid, "n/a") + C_END
+    ) + nl
+
+    out = out + section("Devices")
+
+    for dev in data.devices
+        out = out + C_IP + dev.address + C_END
+        if dev.address == data.info.router_local then
+            out = out + C_DIM + " (router)" + C_END
+        end if
+        out = out + nl
+
+        if dev.ports.len == 0 then
+            out = out + C_DIM + "<voffset=-0.5em><pos=0>|<voffset=-1.5em><space=0.5em><pos=0>|<voffset=-2em><pos=5>——( No Ports )" + C_END + nl + nl
+            continue
+        end if
+
+        for p in dev.ports
+            if p.address == dev.address then
+                out = out + fmt_port_line(p.number, p.status, p.service) + nl
+            end if
+        end for
+
+        out = out + nl
+    end for
+
+    return out
+end function
+
+
+// -------------------- entry --------------------
+main_nmap = function()
+    if params == null or params.len != 1 then
+        print_usage()
+        exit("")
+    end if
+
+    if params[0] == "-h" or params[0] == "help" or params[0] == "--help" then
+        print_usage()
+        exit("")
+    end if
+
+    results = scan_target(params[0])
+    if typeof(results) == "string" then
+        exit(results)
+    end if
+
+    print(render_output(results))
+end function
+
+main_nmap()
